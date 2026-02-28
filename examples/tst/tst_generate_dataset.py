@@ -102,7 +102,7 @@ sample = loaded_dataset[0]
 print(f"Dataset loaded successfully!")
 print(f"Action shape: {sample['action'].shape} (expected (4,))")
 print(f"State shape: {sample['observation.state'].shape} (expected (6,))")
-print(f"Task instruction: {sample['task'][0]} (expected 'Harvest the strawberry')")
-print(f"Language instruction: {sample['language_instruction'][0]} (expected 'Harvest the strawberry')")
+print(f"Task instruction: {sample['task']} (expected 'Harvest the strawberry')")
+print(f"Language instruction: {sample['language_instruction']} (expected 'Harvest the strawberry')")
 print(f"Total loaded frames: {len(loaded_dataset)} (expected 100)")
 
