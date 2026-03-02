@@ -14,6 +14,26 @@ CAMERA1_PATH = "/Asti/rgbd1"  # Your first RGBD camera
 CAMERA2_PATH = "/Asti/realman_75_r/rgbd2"  # Your second RGBD camera
 PUBLISH_FPS = 10
 
+REFERENCE_FRAME_NAME = "/Asti/realman_75_r/ReferenceFrame"  # Your IK target frame
+ROBOT_BASE_NAME = "/Asti/realman_75_r"        # Robot base object name
+TARGET_POS_ROBOT_FRAME = [-0.2, -0.520, 0.125]
+
+
+# Joint config (Realman 75-R joints 1-7)
+JOINT_BASE_PATH = "/Asti/realman_75_r/joint"  # Base path for all joints
+JOINT_COUNT = 7  # Joints 1-7
+# Target joint angles (RADIANS) → adjust these to move the arm
+# Example: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
+TARGET_JOINT_ANGLES = [
+    np.radians(0),   # joint1: 0°
+    np.radians(-30), # joint2: -30°
+    np.radians(60),  # joint3: 60°
+    np.radians(0),   # joint4: 0°
+    np.radians(45),  # joint5: 45°
+    np.radians(0),   # joint6: 0°
+    np.radians(0)    # joint7: 0°
+]
+JOINT_VELOCITY = 0.5
 
 class CoppeliaSimCameraPublisher(Node):
     def __init__(self):
@@ -80,14 +100,102 @@ class CoppeliaSimCameraPublisher(Node):
         self.get_logger().info("   - /camera2/color/image_raw (RGB)")
         self.get_logger().info("   - /camera2/depth/image_raw (Depth)")
 
+
+
+        #   random modification to the objects
+        self.handle_cup = self.sim.getObject("/Cup")
+        self.pos_cup = self.sim.getObjectPosition(self.handle_cup, -1)
+        if self.pos_cup[0] < 0.075:
+            self.pos_cup[0] += 0.01
+        else:
+            self.pos_cup[0] -= 0.01
+        self.sim.setObjectPosition(self.handle_cup, -1, self.pos_cup)
+#-------------------------------------------------------------------------
+        self.joint_handles = self.load_joint_handles()
+        self.init_joint_control()
+        self.set_joint_positions(TARGET_JOINT_ANGLES)
+
+
+        #
+        # # Get handles for key ik objects
+        # ref_frame_handle = self.sim.getObject(REFERENCE_FRAME_NAME)
+        # robot_base_handle = self.sim.getObject(ROBOT_BASE_NAME)
+        # t = self.sim.getObjectPosition(self.handle_cup, robot_base_handle)
+        #
+        # if not ref_frame_handle or not robot_base_handle:
+        #     print(f"❌ Failed to find objects: {REFERENCE_FRAME_NAME} or {ROBOT_BASE_NAME}")
+        #     return
+        # print(f"\n📌 Moving ReferenceFrame to ROBOT frame position: {TARGET_POS_ROBOT_FRAME}")
+        # self.sim.setObjectPosition(ref_frame_handle, robot_base_handle, t)
+        # print(f't = {t}')
+
+    def load_joint_handles(self):
+        """Load handles for joints 1-7 (critical for direct control)"""
+        joint_handles = []
+        for joint_num in range(1, JOINT_COUNT + 1):
+            joint_path = f"{JOINT_BASE_PATH}{joint_num}"
+            # joint_path = f"joint{joint_num + 7}"
+            try:
+                joint_handle = self.sim.getObject(joint_path)
+                joint_handles.append(joint_handle)
+                self.get_logger().info(f"✅ Found Joint {joint_num}: {joint_path} (handle: {joint_handle})")
+            except Exception as e:
+                self.get_logger().error(f"❌ Joint {joint_num} NOT FOUND: {joint_path}")
+                self.get_logger().error(f"   Error: {str(e)[:100]}")
+                joint_handles.append(None)  # Placeholder for missing joints
+        return joint_handles
+
+    def init_joint_control(self):
+        """Set joints to force/position mode (required for control)"""
+        for idx, joint_handle in enumerate(self.joint_handles):
+            if not joint_handle:
+                continue
+            joint_num = idx + 1
+            try:
+                # Set joint to force mode (allows position/velocity control)
+                self.sim.setJointMode(joint_handle, self.sim.jointmode_force)
+                # Set joint velocity (speed of movement)
+                self.sim.setJointTargetVelocity(joint_handle, JOINT_VELOCITY)
+                self.get_logger().info(
+                    f"✅ Initialized Joint {joint_num} (force mode, velocity: {JOINT_VELOCITY} rad/s)")
+            except Exception as e:
+                self.get_logger().error(f"❌ Failed to initialize Joint {joint_num}: {str(e)[:100]}")
+
+
+    def set_joint_positions(self, target_angles):
+        """Send direct joint position commands (main control function)"""
+        if len(target_angles) != JOINT_COUNT:
+            self.get_logger().error(f"❌ Invalid joint angle count: got {len(target_angles)}, expected {JOINT_COUNT}")
+            return
+
+        # Send target angles to each joint
+        for idx, joint_handle in enumerate(self.joint_handles):
+            joint_num = idx + 1
+            target_angle = target_angles[idx]
+            if not joint_handle:
+                self.get_logger().warn(f"⚠️ Skipping Joint {joint_num} (handle missing)")
+                continue
+
+            try:
+                # Set joint to target angle (radians)
+                self.sim.setJointTargetPosition(joint_handle, target_angle)
+                # Get current angle for feedback
+                current_angle = self.sim.getJointPosition(joint_handle)
+                angle_error = abs(target_angle - current_angle)
+                self.get_logger().info(
+                    f"🤖 Joint {joint_num}: Target = {np.degrees(target_angle):.1f}° | Current = {np.degrees(current_angle):.1f}° | Error = {np.degrees(angle_error):.2f}°"
+                )
+            except Exception as e:
+                self.get_logger().error(f"❌ Failed to set Joint {joint_num} position: {str(e)[:100]}")
+
     def capture_rgbd_frames(self):
 
         if self.sim.getSimulationState() == self.sim.simulation_stopped:
             return
 
-        for cam_handle, color_pub, depth_pub, cam_name in [
-            (self.cam1_handle, self.cam1_color_pub, self.cam1_depth_pub, "camera1"),
-            (self.cam2_handle, self.cam2_color_pub, self.cam2_depth_pub, "camera2"),
+        for cam_handle, color_pub, depth_pub, cam_name, fun_name in [
+            (self.cam1_handle, self.cam1_color_pub, self.cam1_depth_pub, "camera1", "getJpegImage@/Asti/rgbd1"),
+            (self.cam2_handle, self.cam2_color_pub, self.cam2_depth_pub, "camera2", "getJpegImage@/Asti/realman_75_r/rgbd2"),
         ]:
 
             if not cam_handle:
@@ -98,6 +206,29 @@ class CoppeliaSimCameraPublisher(Node):
                 # 1️⃣ COLOR IMAGE
                 # getVisionSensorCharImage → (buffer, resX, resY)
                 # =====================================
+                #
+                # # =====================================
+                # # JPEG RGB IMAGE
+                # # =====================================
+                #
+                # jpeg_bytes = self.sim.callScriptFunction(
+                #     "getJpegImage@/Floor/script",
+                #     cam_handle
+                # )
+                #
+                # if jpeg_bytes is not None:
+                #
+                #     np_arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+                #     frame = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+                #
+                #     if frame is not None:
+                #         img_msg = self.cv_bridge.cv2_to_imgmsg(frame, encoding="bgr8")
+                #         img_msg.header.stamp = self.get_clock().now().to_msg()
+                #         img_msg.header.frame_id = f"{cam_name}_color"
+                #
+                #         color_pub.publish(img_msg)
+
+
                 color_buffer, resX, resY = self.sim.getVisionSensorCharImage(cam_handle)
 
                 expected_color_size = resX * resY * 3
