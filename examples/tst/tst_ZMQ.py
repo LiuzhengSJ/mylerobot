@@ -6,6 +6,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from cv_bridge import CvBridge
 from coppeliasim_zmqremoteapi_client import RemoteAPIClient
+from Robotic_Arm.rm_robot_interface import *
 
 # --------------------------
 # CONFIG (YOUR RGBD CAMERA PATHS!)
@@ -112,22 +113,32 @@ class CoppeliaSimCameraPublisher(Node):
         self.sim.setObjectPosition(self.handle_cup, -1, self.pos_cup)
 #-------------------------------------------------------------------------
         self.joint_handles = self.load_joint_handles()
-        self.init_joint_control()
-        self.set_joint_positions(TARGET_JOINT_ANGLES)
+        # self.set_joint_positions(TARGET_JOINT_ANGLES)
 
 
-        #
-        # # Get handles for key ik objects
-        # ref_frame_handle = self.sim.getObject(REFERENCE_FRAME_NAME)
-        # robot_base_handle = self.sim.getObject(ROBOT_BASE_NAME)
-        # t = self.sim.getObjectPosition(self.handle_cup, robot_base_handle)
-        #
-        # if not ref_frame_handle or not robot_base_handle:
-        #     print(f"❌ Failed to find objects: {REFERENCE_FRAME_NAME} or {ROBOT_BASE_NAME}")
-        #     return
-        # print(f"\n📌 Moving ReferenceFrame to ROBOT frame position: {TARGET_POS_ROBOT_FRAME}")
-        # self.sim.setObjectPosition(ref_frame_handle, robot_base_handle, t)
-        # print(f't = {t}')
+
+        self.joints_measure = np.zeros(7,dtype=float)
+        self.pose_measure = np.zeros(7,dtype= float)
+        self.init_move_robot()
+        self.move_robot()
+
+        time.sleep(4)
+
+
+    def init_move_robot(self):
+        self.cup = self.sim.getObject('/Cup')
+        self.target = self.sim.getObject('/t_dummy')
+        self.base = self.sim.getObject('/Asti/realman_75_r')
+        pos_cup = self.sim.getObjectPosition(self.cup, self.base)
+        pos_cup[1] += 0.05
+        ori_cup = self.sim.getObjectOrientation(self.cup, self.base)
+        ori_cup[0] += np.pi * 0.75
+        ori_cup[1] -= np.pi / 2
+        self.target_pos = pos_cup
+        self.target_ori = ori_cup
+    def move_robot(self):
+        self.sim.setObjectPosition(self.target, self.base, self.target_pos)
+        self.sim.setObjectOrientation(self.target, self.base, self.target_ori)
 
     def load_joint_handles(self):
         """Load handles for joints 1-7 (critical for direct control)"""
@@ -143,50 +154,60 @@ class CoppeliaSimCameraPublisher(Node):
                 self.get_logger().error(f"❌ Joint {joint_num} NOT FOUND: {joint_path}")
                 self.get_logger().error(f"   Error: {str(e)[:100]}")
                 joint_handles.append(None)  # Placeholder for missing joints
+
+        # self.init_joint_control(joint_handles)
         return joint_handles
 
-    def init_joint_control(self):
-        """Set joints to force/position mode (required for control)"""
+    # def init_joint_control(self,joint_handles):
+    #     """Set joints to force/position mode (required for control)"""
+    #     for idx, joint_handle in enumerate(joint_handles):
+    #         if not joint_handle:
+    #             continue
+    #         joint_num = idx + 1
+    #         try:
+    #             # Set joint to force mode (allows position/velocity control)
+    #             self.sim.setJointMode(joint_handle, self.sim.jointmode_force)
+    #             # Set joint velocity (speed of movement)
+    #             self.sim.setJointTargetVelocity(joint_handle, JOINT_VELOCITY)
+    #             self.get_logger().info(
+    #                 f"✅ Initialized Joint {joint_num} (force mode, velocity: {JOINT_VELOCITY} rad/s)")
+    #         except Exception as e:
+    #             self.get_logger().error(f"❌ Failed to initialize Joint {joint_num}: {str(e)[:100]}")
+    #
+    #
+    # def set_joint_positions(self, target_angles):
+    #     """Send direct joint position commands (main control function)"""
+    #     if len(target_angles) != JOINT_COUNT:
+    #         self.get_logger().error(f"❌ Invalid joint angle count: got {len(target_angles)}, expected {JOINT_COUNT}")
+    #         return
+    #
+    #     # Send target angles to each joint
+    #     for idx, joint_handle in enumerate(self.joint_handles):
+    #         joint_num = idx + 1
+    #         target_angle = target_angles[idx]
+    #         if not joint_handle:
+    #             self.get_logger().warn(f"⚠️ Skipping Joint {joint_num} (handle missing)")
+    #             continue
+    #
+    #         try:
+    #             # Set joint to target angle (radians)
+    #             self.sim.setJointTargetPosition(joint_handle, target_angle)
+    #             # Get current angle for feedback
+    #             current_angle = self.sim.getJointPosition(joint_handle)
+    #             angle_error = abs(target_angle - current_angle)
+    #             self.get_logger().info(
+    #                 f"🤖 Joint {joint_num}: Target = {np.degrees(target_angle):.1f}° | Current = {np.degrees(current_angle):.1f}° | Error = {np.degrees(angle_error):.2f}°"
+    #             )
+    #         except Exception as e:
+    #             self.get_logger().error(f"❌ Failed to set Joint {joint_num} position: {str(e)[:100]}")
+
+    def measure_robot(self):
         for idx, joint_handle in enumerate(self.joint_handles):
-            if not joint_handle:
-                continue
-            joint_num = idx + 1
-            try:
-                # Set joint to force mode (allows position/velocity control)
-                self.sim.setJointMode(joint_handle, self.sim.jointmode_force)
-                # Set joint velocity (speed of movement)
-                self.sim.setJointTargetVelocity(joint_handle, JOINT_VELOCITY)
-                self.get_logger().info(
-                    f"✅ Initialized Joint {joint_num} (force mode, velocity: {JOINT_VELOCITY} rad/s)")
-            except Exception as e:
-                self.get_logger().error(f"❌ Failed to initialize Joint {joint_num}: {str(e)[:100]}")
+            self.joints_measure[idx] = self.sim.getJointPosition(joint_handle)
 
 
-    def set_joint_positions(self, target_angles):
-        """Send direct joint position commands (main control function)"""
-        if len(target_angles) != JOINT_COUNT:
-            self.get_logger().error(f"❌ Invalid joint angle count: got {len(target_angles)}, expected {JOINT_COUNT}")
-            return
 
-        # Send target angles to each joint
-        for idx, joint_handle in enumerate(self.joint_handles):
-            joint_num = idx + 1
-            target_angle = target_angles[idx]
-            if not joint_handle:
-                self.get_logger().warn(f"⚠️ Skipping Joint {joint_num} (handle missing)")
-                continue
 
-            try:
-                # Set joint to target angle (radians)
-                self.sim.setJointTargetPosition(joint_handle, target_angle)
-                # Get current angle for feedback
-                current_angle = self.sim.getJointPosition(joint_handle)
-                angle_error = abs(target_angle - current_angle)
-                self.get_logger().info(
-                    f"🤖 Joint {joint_num}: Target = {np.degrees(target_angle):.1f}° | Current = {np.degrees(current_angle):.1f}° | Error = {np.degrees(angle_error):.2f}°"
-                )
-            except Exception as e:
-                self.get_logger().error(f"❌ Failed to set Joint {joint_num} position: {str(e)[:100]}")
 
     def capture_rgbd_frames(self):
 
