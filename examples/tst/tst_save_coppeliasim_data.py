@@ -1,16 +1,10 @@
-# FINAL: CoppeliaSim Remote API + ROS 2 Camera Publisher (RGBD Sensor Support)
 import time
 import numpy as np
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
-from cv_bridge import CvBridge
 from coppeliasim_zmqremoteapi_client import RemoteAPIClient
-from Robotic_Arm.rm_robot_interface import *
 import random
-from std_msgs.msg import Float32MultiArray
-
-
 
 from pathlib import Path
 import shutil
@@ -53,7 +47,6 @@ dataset = LeRobotDataset.create(
 )
 
 task_instruction = "Pick up the cup"
-
 
 # --------------------------
 # CONFIG RGBD CAMERA PATHS
@@ -215,20 +208,14 @@ class CoppeliaSimNode(Node):
         self.cam1_handle, self.cam1_res = self.init_camera(CAMERA1_PATH)
         self.cam2_handle, self.cam2_res = self.init_camera(CAMERA2_PATH)
 
-        self.cv_bridge = CvBridge()
-        # 2. Initialize ROS 2 publishers (color + depth for each RGBD camera)
-        self.init_pub()
         self.init_target_hd()
 
         self.EE_pose = np.zeros(shape=(2,6),dtype=float)
-        self.joints_measure = np.zeros(7, dtype=float)
-        self.joint_handles = self.load_joint_handles()
 
         #   random modification to the objects
         self.rand_object()
 
         t_pos, t_ori = self.set_target()
-        # self.move_robot(t_pos, t_ori)
 
         self.pub_cnt = 0
 
@@ -248,20 +235,6 @@ class CoppeliaSimNode(Node):
         except Exception as e:
             self.get_logger().error(f"❌ RGBD Camera NOT FOUND: {path}   Error: {str(e)[:100]}")
             return None, [1280, 720]
-
-    def init_pub(self):
-            self.cam1_color_pub = self.create_publisher(Image,CAM1_COLOR , 10)
-            self.cam1_depth_pub = self.create_publisher(Image,CAM1_DEPTH , 10)
-
-            self.cam2_color_pub = self.create_publisher(Image, CAM2_COLOR, 10)
-            self.cam2_depth_pub = self.create_publisher(Image, CAM2_DEPTH, 10)
-
-            self.state_pub = self.create_publisher(Float32MultiArray, '/state_pub', 10)
-            self.action_pub = self.create_publisher(Float32MultiArray, '/action_pub', 10)
-
-            self.last_publish_time = time.time()
-            self.get_logger().info("\n✅ RGBD Camera Setup Complete! Publishing:")
-
 
     def rand_object(self):
         object_names = {
@@ -346,8 +319,6 @@ class CoppeliaSimNode(Node):
 
         self.trajectory = generate_trajectory(current_position=cur_pos, current_quaternion=cur_quat,
                                               desired_position=pos, desired_quaternion=quat,num_steps=50)
-
-
         return pos, ori
 
 
@@ -358,24 +329,6 @@ class CoppeliaSimNode(Node):
         elif len(ori) == 4:
             self.sim.setObjectOrientation(self.target, self.base, quaternion_to_euler(ori[0], ori[1], ori[2], ori[3]))
 
-    def load_joint_handles(self):
-        """Load handles for joints 1-7 (critical for direct control)"""
-        joint_handles = []
-        for joint_num in range(1, JOINT_COUNT + 1):
-            joint_path = f"{JOINT_BASE_PATH}{joint_num}"
-            try:
-                joint_handle = self.sim.getObject(joint_path)
-                joint_handles.append(joint_handle)
-            except Exception as e:
-                self.get_logger().error(f"❌ Joint {joint_num} NOT FOUND: {joint_path}   Error: {str(e)[:100]}")
-                joint_handles.append(None)  # Placeholder for missing joints
-        return joint_handles
-
-
-    def measure_robot(self):
-        for idx, joint_handle in enumerate(self.joint_handles):
-            self.joints_measure[idx] = self.sim.getJointPosition(joint_handle)
-        return self.joints_measure
 
     def calculate_ee_frame_increments(self, curr_pos, curr_euler, next_pos, next_euler):
         """
@@ -416,7 +369,7 @@ class CoppeliaSimNode(Node):
         return delta_pos_ee + delta_euler_ee
 
 
-    def data_pub(self):
+    def data_retrieve(self):
         self.pub_cnt += 1
         #   action (dx, dy, dz, drx, dry, drz), next pose in current frame
         self.EE_pose[1][0:3] = self.sim.getObjectPosition(self.tip, self.base)
@@ -432,19 +385,15 @@ class CoppeliaSimNode(Node):
                                         (self.cam2_handle, "camera2"), ]:
             # RGB
             color_buffer, resX, resY = self.sim.getVisionSensorCharImage(cam_handle)
-
             color_np = np.frombuffer(color_buffer, dtype=np.uint8)
             color_np = color_np.reshape(resY, resX, 3)
-            # color_np = np.rot90(color_np, 2)
             color_np = color_np[::-1, :]
 
             # Depth
             depth_buffer, depth_resolution = self.sim.getVisionSensorDepth(cam_handle)
             resX_d, resY_d = depth_resolution
-
             depth_np = np.frombuffer(depth_buffer, dtype=np.float32)
             depth_np = depth_np.reshape(resY_d, resX_d)
-            # depth_np = np.rot90(depth_np, 2)
             depth_np = depth_np[::-1, :]
 
             # normalize depth to 0-255
@@ -457,7 +406,6 @@ class CoppeliaSimNode(Node):
             if cam_name == "camera1":
                 cam1_rgb = color_np
                 cam1_depth = depth_rgb
-
             else:
                 cam2_rgb = color_np
                 cam2_depth = depth_rgb
@@ -486,7 +434,7 @@ def main(args=None):
             quat = tra[1]
             Copp_hd.move_robot(pos, quat)
 
-            action, state, rgb1, rgb2, depth1, depth2 = Copp_hd.data_pub()
+            action, state, rgb1, rgb2, depth1, depth2 = Copp_hd.data_retrieve()
 
             frame = {
                 "action": np.array(action, dtype=np.float32),
