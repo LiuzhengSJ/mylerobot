@@ -12,10 +12,10 @@ from std_msgs.msg import Float32MultiArray
 
 
 # --------------------------
-# CONFIG (YOUR RGBD CAMERA PATHS!)
+# CONFIG RGBD CAMERA PATHS
 # --------------------------
-CAMERA1_PATH = "/Asti/rgbd1"  # Your first RGBD camera
-CAMERA2_PATH = "/Asti/realman_75_r/rgbd2"  # Your second RGBD camera
+CAMERA1_PATH = "/Asti/rgbd1"
+CAMERA2_PATH = "/Asti/realman_75_r/rgbd2"
 PUBLISH_FPS = 10
 
 REFERENCE_FRAME_NAME = "/Asti/realman_75_r/ReferenceFrame"  # Your IK target frame
@@ -133,6 +133,8 @@ class CoppeliaSimCameraPublisher(Node):
         self.set_target()
 
         self.move_robot()
+
+        self.pub_cnt = 0
 
 
 
@@ -328,6 +330,8 @@ class CoppeliaSimCameraPublisher(Node):
         if self.sim.getSimulationState() == self.sim.simulation_stopped:
             return
 
+        self.pub_cnt += 1
+
         #   action (dx, dy, dz, drx, dry, drz)
         self.EE_pose[1][0:3] = self.sim.getObjectPosition(self.sim.getObject('/Asti/realman_75_r/dummy'), self.base)
         self.EE_pose[1][3:6] = self.sim.getObjectOrientation(self.sim.getObject('/Asti/realman_75_r/dummy'), self.base)
@@ -335,14 +339,15 @@ class CoppeliaSimCameraPublisher(Node):
         self.EE_pose[0][0:3] = self.EE_pose[1][0:3]
         self.EE_pose[0][3:6] = self.EE_pose[1][3:6]
 
-        print(f'delt_ee: {delt_ee}')
+        self.get_logger().info(f"sum of EE_pose: {sum(abs(np.array(delt_ee) ))}")
 
         #   robot state
         EE_pose_quat_global = self.sim.buildPose(self.EE_pose[1][0:3],self.EE_pose[1][3:6])
-        print(f'EE_pose_quat_global: {EE_pose_quat_global}, type = {type(EE_pose_quat_global)}')
 
         msg = Float32MultiArray()
-        msg.data = EE_pose_quat_global + delt_ee  # This is the key fix!
+        msg.data = EE_pose_quat_global + delt_ee
+
+
         self.state_action_pub.publish(msg)
 
 
@@ -428,6 +433,10 @@ def main(args=None):
                 camera_publisher.last_publish_time = current_time
             # Process ROS 2 callbacks
             rclpy.spin_once(camera_publisher, timeout_sec=0.001)
+
+            if camera_publisher.pub_cnt >= 50:
+                print('published 50 !')
+                break
     except KeyboardInterrupt:
         camera_publisher.get_logger().info("🛑 User interrupted - shutting down...")
     finally:
