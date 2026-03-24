@@ -10,8 +10,12 @@ from pathlib import Path
 import shutil
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
-DATASET_REPO_ID = "nicacart/sim_harvest"
+DATASET_REPO_ID = "nicacart/sim_harvest_2"
 LOCAL_DIR = Path.home() / ".cache/huggingface/lerobot/datasets" / DATASET_REPO_ID
+
+NUM_EPISODES = 50
+FRAMES_PER_EPISODE = 60
+NUM_CONTROLSTEPS = 50
 
 if LOCAL_DIR.exists():
     shutil.rmtree(LOCAL_DIR)
@@ -158,7 +162,7 @@ def slerp(q1, q2, t):
     return q1 * np.cos(theta) + q3 * np.sin(theta)
 
 
-def generate_trajectory(current_position, current_quaternion, desired_position, desired_quaternion, num_steps=50):
+def generate_trajectory(current_position, current_quaternion, desired_position, desired_quaternion):
     """
     Generate interpolation trajectory from current to desired pose
 
@@ -167,7 +171,7 @@ def generate_trajectory(current_position, current_quaternion, desired_position, 
         current_quaternion
         desired_position
         desired_quaternion:
-        num_steps: number of interpolation steps (including start and end)
+        NUM_CONTROLSTEPS: number of interpolation steps (including start and end)
 
     Returns:
         List of poses: each pose is a tuple (position, quaternion)
@@ -182,9 +186,9 @@ def generate_trajectory(current_position, current_quaternion, desired_position, 
     # Generate trajectory
     trajectory = []
 
-    for i in range(num_steps):
+    for i in range(NUM_CONTROLSTEPS):
         # Calculate interpolation factor
-        t = i / (num_steps - 1)
+        t = i / (NUM_CONTROLSTEPS - 1)
 
         # Linear interpolation for position
         pos_interp = pos_current * (1 - t) + pos_desired * t
@@ -199,44 +203,54 @@ def generate_trajectory(current_position, current_quaternion, desired_position, 
 
     return trajectory
 
+
+
 class CoppeliaSimNode(Node):
     def __init__(self):
         super().__init__("coppeliasim_publisher")
+        self.get_logger().info("------------  Initializing CoppeliaSim Node  -------------")
+        self.EE_pose = np.zeros(shape=(2, 6), dtype=float)
         self.init_zmq()
 
-        # Camera 1/2 (RGBD)
+    def reset_episode(self):
+        self.get_logger().info("\n\n------------  Resetting CoppeliaSim Node  -------------")
+
+        self.reset_sim()
         self.cam1_handle, self.cam1_res = self.init_camera(CAMERA1_PATH)
         self.cam2_handle, self.cam2_res = self.init_camera(CAMERA2_PATH)
 
         self.init_target_hd()
 
-        self.EE_pose = np.zeros(shape=(2,6),dtype=float)
-
-        #   random modification to the objects
         self.rand_object()
 
-        t_pos, t_ori = self.set_target()
+        self.set_target()
 
         self.pub_cnt = 0
 
+        time.sleep(1)
 
     def init_zmq(self):
         client = RemoteAPIClient()
         self.sim = client.getObject('sim')
+
+
+    def reset_sim(self):
+        self.sim.stopSimulation()
+        time.sleep(1)
+        self.sim.startSimulation()
+        time.sleep(1)
         if self.sim.getSimulationState() == self.sim.simulation_stopped:
             self.get_logger().error("❌ COPPELIASIM SIMULATION IS NOT RUNNING! Click ▶️ button!")
 
+
     def init_camera(self,path):
-        try:
-            cam_handle = self.sim.getObject(path)
-            cam_res = self.sim.getVisionSensorResolution(cam_handle)
-            print(f"📐 RGBD Camera {path}, handle = {cam_handle}, resolution: {cam_res[0]}x{cam_res[1]}")
-            return cam_handle, cam_res
-        except Exception as e:
-            self.get_logger().error(f"❌ RGBD Camera NOT FOUND: {path}   Error: {str(e)[:100]}")
-            return None, [1280, 720]
+        cam_handle = self.sim.getObject(path)
+        cam_res = self.sim.getVisionSensorResolution(cam_handle)
+        print(f"📐 RGBD Camera {path}, handle = {cam_handle}, resolution: {cam_res}")
+        return cam_handle, cam_res
 
     def rand_object(self):
+        self.get_logger().info('Beginning randomizing ...')
         object_names = {
             '/Cup':[0.1, 0.1, 0.0, 0.01, 0.01, 0.01],
             '/Asti':[0.1, 0.1, 0.0, 0.1, 0.1, 0.1],
@@ -295,7 +309,7 @@ class CoppeliaSimNode(Node):
         self.EE_pose[1][0:3] = self.sim.getObjectPosition(self.tip, self.base)
         self.EE_pose[1][3:6] = self.sim.getObjectOrientation(self.tip, self.base)
 
-        print('starting tracking and saving ...')
+        self.get_logger().info('starting tracking and saving ...')
 
 
     def init_target_hd(self):
@@ -318,8 +332,7 @@ class CoppeliaSimNode(Node):
         cur_quat = euler_to_quaternion(cur_ori[0], cur_ori[1], cur_ori[2])
 
         self.trajectory = generate_trajectory(current_position=cur_pos, current_quaternion=cur_quat,
-                                              desired_position=pos, desired_quaternion=quat,num_steps=50)
-        return pos, ori
+                                              desired_position=pos, desired_quaternion=quat)
 
 
     def move_robot(self, pos, ori):
@@ -415,47 +428,46 @@ class CoppeliaSimNode(Node):
 
 
 def main(args=None):
-    # Initialize ROS 2
     rclpy.init(args=args)
-    # Import OpenCV (needed for BGR→RGB conversion)
-    global cv2
-    import cv2
 
     Copp_hd = CoppeliaSimNode()
     Copp_hd.get_logger().set_level(rclpy.logging.LoggingSeverity.INFO)
 
     try:
-        for i in range(60):
-            if i < 50:
-                tra = Copp_hd.trajectory[i]
-            else:
-                tra = Copp_hd.trajectory[49]
-            pos = tra[0]
-            quat = tra[1]
-            Copp_hd.move_robot(pos, quat)
+        for episode in range(NUM_EPISODES):
+            print(f"Episode: {episode} / {NUM_EPISODES}")
+            Copp_hd.reset_episode()
+            for i in range(FRAMES_PER_EPISODE):
+                if i < NUM_CONTROLSTEPS:
+                    tra = Copp_hd.trajectory[i]
+                else:
+                    tra = Copp_hd.trajectory[-1]
+                Copp_hd.move_robot(tra[0], tra[1])
 
-            action, state, rgb1, rgb2, depth1, depth2 = Copp_hd.data_retrieve()
+                action, state, rgb1, rgb2, depth1, depth2 = Copp_hd.data_retrieve()
 
-            frame = {
-                "action": np.array(action, dtype=np.float32),
-                "observation.state": np.array(state, dtype=np.float32),
-                "observation.images.cam1_rgb": rgb1,
-                "observation.images.cam2_rgb": rgb2,
-                "observation.images.cam1_depth": depth1,
-                "observation.images.cam2_depth": depth2,
-                "language_instruction": task_instruction,
-                "task": task_instruction,
-            }
+                frame = {
+                    "action": np.array(action, dtype=np.float32),
+                    "observation.state": np.array(state, dtype=np.float32),
+                    "observation.images.cam1_rgb": rgb1,
+                    "observation.images.cam2_rgb": rgb2,
+                    "observation.images.cam1_depth": depth1,
+                    "observation.images.cam2_depth": depth2,
+                    "language_instruction": task_instruction,
+                    "task": task_instruction,
+                }
 
-            dataset.add_frame(frame)
+                dataset.add_frame(frame)
 
-            rclpy.spin_once(Copp_hd, timeout_sec=0.001)
-
-            if Copp_hd.pub_cnt >= 60:
-                print('published 60 !')
-                break
-        dataset.save_episode()
+                rclpy.spin_once(Copp_hd, timeout_sec=0.001)
+                time.sleep(0.01)
+            print("saving episode", episode)
+                # if Copp_hd.pub_cnt >= 60:
+                #     print('published 60 !')
+                #     break
+            dataset.save_episode()
         dataset.finalize()
+        print("\nDataset generation complete")
 
     except KeyboardInterrupt:
         Copp_hd.get_logger().info("🛑 User interrupted - shutting down...")
