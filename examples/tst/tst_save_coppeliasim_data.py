@@ -10,10 +10,10 @@ from pathlib import Path
 import shutil
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
-DATASET_REPO_ID = "nicacart/sim_harvest_2"
+DATASET_REPO_ID = "nicacart/sim_harvest_with_names"
 LOCAL_DIR = Path.home() / ".cache/huggingface/lerobot/datasets" / DATASET_REPO_ID
 
-NUM_EPISODES = 50
+NUM_EPISODES = 20
 FRAMES_PER_EPISODE = 60
 NUM_CONTROLSTEPS = 50
 
@@ -21,25 +21,46 @@ if LOCAL_DIR.exists():
     shutil.rmtree(LOCAL_DIR)
 
 FEATURES = {
-    "action": {"dtype": "float32", "shape": (6,)},
-    "observation.state": {"dtype": "float32", "shape": (7,)},
+    "action": {"dtype": "float32", "shape": (6,),
+        "names": ["delta_x_of_tip_in_EE_cam",
+                  "delta_y_of_tip_in_EE_cam",
+                  "delta_z_of_tip_in_EE_cam",
+                  "delta_rx_of_tip_in_EE_cam",
+                  "delta_ry_of_tip_in_EE_cam",
+                  "delta_rz_of_tip_in_EE_cam"
+        ]},
+    "observation.state": {"dtype": "float32", "shape": (7,),
+        "names": [
+            "position_x_of_tip_in_global_cam",
+            "position_y",
+            "position_z",
+            "quaternion_x",
+            "quaternion_y",
+            "quaternion_z",
+            "quaternion_w"
+        ]},
     "observation.images.cam1_rgb": {
         "dtype": "video",
-        "shape": (3, 180, 320)
+        "shape": (3, 180, 320),
+        "names": ["channel", "height", "width"]
     },
     "observation.images.cam2_rgb": {
         "dtype": "video",
-        "shape": (3, 180, 320)
+        "shape": (3, 180, 320),
+        "names": ["channel", "height", "width"]
     },
     "observation.images.cam1_depth": {
         "dtype": "video",
-        "shape": (3, 180, 320)
+        "shape": (3, 180, 320),
+        "names": ["channel", "height", "width"]
     },
     "observation.images.cam2_depth": {
         "dtype": "video",
-        "shape": (3, 180, 320)
+        "shape": (3, 180, 320),
+        "names": ["channel", "height", "width"]
     },
-    "language_instruction": {"dtype": "string", "shape": (1,)},
+    "language_instruction": {"dtype": "string", "shape": (1,),
+        "names": ["instruction"]},
 }
 
 dataset = LeRobotDataset.create(
@@ -277,13 +298,13 @@ class CoppeliaSimNode(Node):
             for i in range(3):
                 pose[i] += random.uniform(-value[i], value[i])
 
-            self.sim.setObjectPosition(hd, -1, pose[0:3])
-            self.sim.setObjectOrientation(hd, hd, pose[3:6])
+            self.sim.setObjectPosition(hd, -1, pose[0:3].tolist())
+            self.sim.setObjectOrientation(hd, hd, pose[3:6].tolist())
 
         #   randomize the position of EE-tip
         pos_tip_tummy = self.sim.getObjectPosition(self.tip, self.base)
         pos_tip_tummy_random = pos_tip_tummy + np.random.uniform(-0.3, 0.3, size=3)
-        self.sim.setObjectPosition(self.target, self.base, pos_tip_tummy_random)
+        self.sim.setObjectPosition(self.target, self.base, pos_tip_tummy_random.tolist())
 
         #   randomize the orientation of the EE-tip
         euler_tip_tummy = self.sim.getObjectOrientation(self.tip, self.base)
@@ -294,7 +315,7 @@ class CoppeliaSimNode(Node):
         noise_quat = axis_angle_to_quaternion(random_axis, random_angle_rad)
         new_quat = quaternion_multiply(quat_tip_tummy, noise_quat)
         new_euler = quaternion_to_euler(new_quat[0], new_quat[1], new_quat[2], new_quat[3])
-        self.sim.setObjectOrientation(self.target, self.base, new_euler)
+        self.sim.setObjectOrientation(self.target, self.base, new_euler.tolist())
 
         #   move from current EE-tip to the randomized pose
         time0 = time.time()
@@ -340,7 +361,7 @@ class CoppeliaSimNode(Node):
         if len(ori) == 3:
             self.sim.setObjectOrientation(self.target, self.base, ori)
         elif len(ori) == 4:
-            self.sim.setObjectOrientation(self.target, self.base, quaternion_to_euler(ori[0], ori[1], ori[2], ori[3]))
+            self.sim.setObjectOrientation(self.target, self.base, quaternion_to_euler(ori[0], ori[1], ori[2], ori[3]).tolist())
 
 
     def calculate_ee_frame_increments(self, curr_pos, curr_euler, next_pos, next_euler):
@@ -355,6 +376,11 @@ class CoppeliaSimNode(Node):
             delta_pos_ee: [Δx, Δy, Δz] → Linear increments (EE frame, m)
             delta_euler_ee: [Δroll, Δpitch, Δyaw] → Euler increments (EE frame, rad)
         """
+        curr_pos = curr_pos.tolist() if hasattr(curr_pos, "tolist") else curr_pos
+        curr_euler = curr_euler.tolist() if hasattr(curr_euler, "tolist") else curr_euler
+        next_pos = next_pos.tolist() if hasattr(next_pos, "tolist") else next_pos
+        next_euler = next_euler.tolist() if hasattr(next_euler, "tolist") else next_euler
+
 
         # Step 1: Build transformation matrices for current/next EE (base frame)
         T_base_curr = self.sim.buildMatrix(curr_pos, curr_euler)  # 12-element matrix
@@ -399,8 +425,8 @@ class CoppeliaSimNode(Node):
             # RGB
             color_buffer, resX, resY = self.sim.getVisionSensorCharImage(cam_handle)
             color_np = np.frombuffer(color_buffer, dtype=np.uint8)
-            color_np = color_np.reshape(resY, resX, 3)
-            color_np = color_np[::-1, :]
+            color_np = color_np.reshape(resY, resX, 3)      #   H, W, C
+            color_np = color_np[::-1, :]                    #   flip top -> down
 
             # Depth
             depth_buffer, depth_resolution = self.sim.getVisionSensorDepth(cam_handle)
